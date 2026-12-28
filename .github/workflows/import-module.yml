@@ -1,0 +1,48 @@
+name: Import ARDAX WHMCS module
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download, scan for secrets, and import
+        run: |
+          set -euo pipefail
+          curl -fL -A "Mozilla/5.0" -e "https://www.ardax.net/whmcs/" "https://www.ardax.net/whmcs/download.php" -o /tmp/ardax-whmcs-module-v1.0.zip
+          ls -l /tmp/ardax-whmcs-module-v1.0.zip
+          file /tmp/ardax-whmcs-module-v1.0.zip
+          sha256sum /tmp/ardax-whmcs-module-v1.0.zip
+          unzip -l /tmp/ardax-whmcs-module-v1.0.zip
+          mkdir -p /tmp/extract
+          unzip -o /tmp/ardax-whmcs-module-v1.0.zip -d /tmp/extract
+          echo "--- Files in package ---"
+          find /tmp/extract -type f | sort
+          SRC=/tmp/extract
+          if [ ! -d "$SRC/modules" ]; then
+            d=$(find "$SRC" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+            if [ -n "$d" ] && [ -d "$d/modules" ]; then SRC="$d"; fi
+          fi
+          echo "Source root: $SRC"
+          echo "--- Secret scan ---"
+          fail=0
+          find "$SRC" -type f \( -name '.env' -o -name '*.pem' -o -name '*.key' -o -name 'id_rsa*' -o -name '*.p12' \) -print > /tmp/badfiles.txt || true
+          if [ -s /tmp/badfiles.txt ]; then echo "Suspicious files:"; cat /tmp/badfiles.txt; fail=1; fi
+          grep -RInE 'BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{10,}' "$SRC" > /tmp/hits1.txt || true
+          if [ -s /tmp/hits1.txt ]; then echo "Known secret patterns found (values redacted):"; sed -E "s/['\"][^'\"]{4,}['\"]/'***'/g" /tmp/hits1.txt; fail=1; fi
+          grep -RInEi "(api[_-]?key|api[_-]?secret|client[_-]?secret|secret|password|passwd|private[_-]?key|access[_-]?token|auth[_-]?token)[\"']?[[:space:]]*(=>|=|:)[[:space:]]*[\"'][^\"'[:space:]]{8,}[\"']" "$SRC" > /tmp/hits2.txt || true
+          grep -viE 'your_|example|placeholder|xxxx|change_me|replace|enter_|_here|test|demo|sample' /tmp/hits2.txt > /tmp/hits2f.txt || true
+          if [ -s /tmp/hits2f.txt ]; then echo "Possible hardcoded credentials (values redacted):"; sed -E "s/['\"][^'\"]{4,}['\"]/'***'/g" /tmp/hits2f.txt; fail=1; fi
+          if [ "$fail" -ne 0 ]; then echo "SECRET SCAN FAILED - not importing"; exit 1; fi
+          echo "Secret scan clean: no API key, password, token or private key found."
+          cp -a "$SRC"/. .
+          cp /tmp/ardax-whmcs-module-v1.0.zip ./ardax-whmcs-module-v1.0.zip
+          rm -f .github/workflows/import-module.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "Add ARDAX WHMCS payment module v1.0"
+          git push
